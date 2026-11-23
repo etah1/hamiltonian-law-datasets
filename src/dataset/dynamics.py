@@ -25,7 +25,13 @@ import pandas as pd
 from qiskit.quantum_info import Statevector
 
 from src.evolution import evolved_circuit, noisy_state
-from src.hamiltonian import build_hamiltonian, build_site_observables, model_defaults
+from src.hamiltonian import (
+    build_hamiltonian,
+    build_site_observables,
+    lr_ising_couplings,
+    lr_ising_from_couplings,
+    model_defaults,
+)
 from src.noise import NoiseConfig
 from src.solvers import expectation
 from src.states import STATE_LETTERS, product_state_circuit
@@ -98,6 +104,7 @@ def generate_dynamics_dataset(
     dt: float = 0.1,
     order: int = 2,
     max_pair_distance: int = 1,
+    epsilon: float = 0.0,
     seed: int = 0,
 ) -> tuple[pd.DataFrame, dict]:
     """Simulate the experiments and return (data, truth).
@@ -107,18 +114,52 @@ def generate_dynamics_dataset(
     ceil(t/dt) Trotter steps, so the step size stays at most ``dt``; t = 0
     is just the prepared state with no evolution gates. ``shots=None``
     records exact expectations with stderr 0 (for testing only).
+
+    ``epsilon`` makes the couplings deviate from the clean law (``lr_ising``
+    only): J_ij = J0 |i-j|^(-alpha) (1 + epsilon xi_ij), xi_ij ~ N(0, 1).
+    xi is drawn once per (size, pair) and shared across settings, like a fixed
+    device imperfection. It comes from its own random stream, so epsilon = 0
+    reproduces earlier datasets exactly and an epsilon sweep at one seed scales
+    the same xi pattern. (The states for the second and later sizes can still
+    differ between epsilon values: the shot draws share the main stream with
+    the state picks, and a Binomial draw consumes a value-dependent number of
+    random numbers.) Large epsilon can flip a coupling's
+    sign; that is left in, not clipped. The actual J_ij go in ``truth.json``.
     """
+    if epsilon < 0:
+        raise ValueError("epsilon must be >= 0")
+    if epsilon and model != "lr_ising":
+        raise ValueError(f"epsilon is only supported for 'lr_ising', not '{model}'")
     rng = np.random.default_rng(seed)
+    # Separate stream for the law deviations (see docstring).
+    law_rng = np.random.default_rng([seed, 1])
     noise = noise or NoiseConfig()
     times = [round(float(t), 10) for t in times]  # 0.30000000000000004 -> 0.3
     defaults = model_defaults(model)
 
     rows = []
+    true_couplings = []
     for n in sizes:
         observables = select_observables(n, max_pair_distance)
         states = random_states(n, states_per_size, rng)
+        pairs = [(i, j) for i in range(n) for j in range(i + 1, n)]
+        xi = dict(zip(pairs, law_rng.standard_normal(len(pairs))))
         for setting_id, overrides in enumerate(settings):
-            H = build_hamiltonian(model, n, **{**defaults, **overrides})
+            params = {**defaults, **overrides}
+            if model == "lr_ising":
+                law = lr_ising_couplings(n, params["J0"], params["alpha"])
+                J = {p: law[p] * (1.0 + epsilon * xi[p]) for p in pairs}
+                H = lr_ising_from_couplings(n, J, params["h"])
+                true_couplings.append({
+                    "n": n,
+                    "setting_id": setting_id,
+                    "pairs": [
+                        {"i": i, "j": j, "law": law[(i, j)], "xi": float(xi[(i, j)]), "J": J[(i, j)]}
+                        for i, j in pairs
+                    ],
+                })
+            else:
+                H = build_hamiltonian(model, n, **params)
             for code in states:
                 for t in times:
                     steps = math.ceil(t / dt - 1e-9)
@@ -146,6 +187,9 @@ def generate_dynamics_dataset(
         "max_pair_distance": max_pair_distance,
         "seed": seed,
     }
+    if model == "lr_ising":
+        truth["epsilon"] = epsilon
+        truth["couplings"] = true_couplings
     return data, truth
 
 

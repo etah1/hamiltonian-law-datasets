@@ -13,6 +13,9 @@ Examples
       --sizes 4 5 6 --times 0:0.5:6 --states 10 --shots 1000 \
       --p1 0.0001 --p2 0.001 --seed 1 --out data/run2
 
+  # Couplings ~10% off the clean law (true J_ij saved in truth.json)
+  python scripts/make_dynamics_dataset.py --epsilon 0.1 --out data/run3
+
 Keep --out neutral (no model or parameter names) so the folder name
 doesn't give the answer away.
 """
@@ -42,6 +45,8 @@ def main() -> None:
     p.add_argument("--dt", type=float, default=0.1, help="max Trotter step size")
     p.add_argument("--order", type=int, choices=[1, 2], default=2)
     p.add_argument("--pair-distance", type=int, default=1, help="max |i-j| for pair observables")
+    p.add_argument("--epsilon", type=float, default=0.0,
+                   help="lr_ising only: J_ij = law * (1 + epsilon * xi_ij), xi ~ N(0,1)")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--out", default="data/dataset")
     args = p.parse_args()
@@ -67,6 +72,7 @@ def main() -> None:
         dt=args.dt,
         order=args.order,
         max_pair_distance=args.pair_distance,
+        epsilon=args.epsilon,
         seed=args.seed,
     )
     out = save_dynamics_dataset(data, truth, args.out)

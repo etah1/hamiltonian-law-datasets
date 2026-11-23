@@ -7,7 +7,7 @@ from qiskit.quantum_info import Statevector
 from src.dataset import generate_dynamics_dataset, save_dynamics_dataset, shot_noise
 from src.dataset.dynamics import CSV_COLUMNS, random_states, select_observables
 from src.evolution import exact_evolved_state
-from src.hamiltonian import build_hamiltonian
+from src.hamiltonian import build_hamiltonian, lr_ising_from_couplings
 from src.noise import NoiseConfig
 from src.solvers import expectation
 
@@ -111,6 +111,70 @@ def test_time_zero_is_the_prepared_state():
     for row in data[data["observable"].str.count("_") == 1].itertuples():
         ideal = expectation(Statevector.from_label(row.state[::-1]), select_observables(2)[row.observable])
         assert row.value == pytest.approx(ideal, abs=0.03)
+
+
+# --------------------------------------------------------------------------- #
+# Law deviations (epsilon)
+# --------------------------------------------------------------------------- #
+def _couplings(truth, n, setting_id=0):
+    entry = next(c for c in truth["couplings"] if c["n"] == n and c["setting_id"] == setting_id)
+    return {(p["i"], p["j"]): p for p in entry["pairs"]}
+
+
+def test_epsilon_zero_couplings_are_the_clean_law():
+    _, truth = generate_dynamics_dataset("lr_ising", **SMALL, seed=0)
+    assert truth["epsilon"] == 0.0
+    for (i, j), p in _couplings(truth, 3).items():
+        assert p["J"] == p["law"] == pytest.approx(1.0 * (j - i) ** -1.3)
+
+
+def test_epsilon_deviates_by_xi_and_reuses_xi_across_epsilon():
+    _, small = generate_dynamics_dataset("lr_ising", **SMALL, epsilon=0.1, seed=0)
+    _, large = generate_dynamics_dataset("lr_ising", **SMALL, epsilon=0.3, seed=0)
+    a, b = _couplings(small, 3), _couplings(large, 3)
+    for pair, p in a.items():
+        assert p["J"] == pytest.approx(p["law"] * (1 + 0.1 * p["xi"]))
+        assert b[pair]["xi"] == p["xi"]  # same seed -> same deviation pattern
+    assert any(p["J"] != p["law"] for p in a.values())
+
+
+def test_epsilon_does_not_disturb_the_main_stream_before_evolution():
+    a, _ = generate_dynamics_dataset("lr_ising", **SMALL, shots=100, epsilon=0.0, seed=2)
+    b, _ = generate_dynamics_dataset("lr_ising", **SMALL, shots=100, epsilon=0.2, seed=2)
+    # Up to the first evolved measurement nothing depends on epsilon: the first
+    # size's states and its t = 0 shots come out identical.
+    first = (a["n"] == 2) & (a["t"] == 0)
+    assert a[first].equals(b[first])
+    assert a.loc[a["n"] == 2, "state"].equals(b.loc[b["n"] == 2, "state"])
+
+
+def test_epsilon_data_follows_the_deviated_couplings():
+    data, truth = generate_dynamics_dataset(
+        "lr_ising", sizes=[3], times=[0.0, 0.3], states_per_size=2, shots=None,
+        dt=0.01, epsilon=0.3, seed=0,
+    )
+    J = {pair: p["J"] for pair, p in _couplings(truth, 3).items()}
+    H = lr_ising_from_couplings(3, J, h=1.0)
+    obs = select_observables(3)
+    for row in data.itertuples():
+        exact = expectation(exact_evolved_state(row.state, H, row.t), obs[row.observable])
+        assert row.value == pytest.approx(exact, abs=1e-4)
+
+
+def test_epsilon_does_not_leak_into_csv(tmp_path):
+    data, truth = generate_dynamics_dataset("lr_ising", **SMALL, epsilon=0.2, seed=0)
+    text = (save_dynamics_dataset(data, truth, tmp_path / "run") / "data.csv").read_text().lower()
+    assert "epsilon" not in text and "xi" not in text
+
+
+def test_epsilon_validation():
+    with pytest.raises(ValueError):
+        generate_dynamics_dataset("lr_ising", **SMALL, epsilon=-0.1)
+    with pytest.raises(ValueError):
+        generate_dynamics_dataset("tfim", **SMALL, epsilon=0.1)
+    # Models without a coupling law are unchanged and get no couplings entry.
+    _, truth = generate_dynamics_dataset("tfim", **SMALL, seed=0)
+    assert "couplings" not in truth
 
 
 def test_settings_sweep_gets_separate_ids():

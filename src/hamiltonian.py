@@ -70,6 +70,30 @@ def xy_chain(
     return _assemble(n, terms)
 
 
+def lr_ising_couplings(
+    n: int, J0: float = 1.0, alpha: float = 1.3
+) -> dict[tuple[int, int], float]:
+    """The clean power law J_ij = J0 |i-j|^(-alpha) for every pair i < j."""
+    # Checked here because this path does not go through ``bonds``.
+    if n < 2:
+        raise ValueError("Need at least 2 qubits.")
+    # All pairs i < j (not just nearest neighbours); j > i so (j - i) = |i-j|.
+    return {(i, j): J0 * (j - i) ** (-alpha) for i in range(n) for j in range(i + 1, n)}
+
+
+def lr_ising_from_couplings(
+    n: int, couplings: dict[tuple[int, int], float], h: float = 1.0
+) -> SparsePauliOp:
+    """Ising chain with arbitrary ZZ couplings ``{(i, j): J_ij}`` plus a uniform
+    transverse field. Used for couplings that deviate from the clean law."""
+    if n < 2:
+        raise ValueError("Need at least 2 qubits.")
+    terms = [("ZZ", [i, j], J) for (i, j), J in couplings.items()]
+    # Uniform transverse field on every site.
+    terms += [("X", [i], h) for i in range(n)]
+    return _assemble(n, terms)
+
+
 def lr_ising(
     n: int, periodic: bool = False, J0: float = 1.0, alpha: float = 1.3, h: float = 1.0
 ) -> SparsePauliOp:
@@ -80,16 +104,7 @@ def lr_ising(
     ``periodic`` is accepted for a uniform builder signature but ignored, since
     all-to-all couplings use the open-chain distance |i-j|.
     """
-    # Checked here because this builder does not go through ``bonds``.
-    if n < 2:
-        raise ValueError("Need at least 2 qubits.")
-    # All pairs i < j (not just nearest neighbours); j > i so (j - i) = |i-j|.
-    terms = [
-        ("ZZ", [i, j], J0 * (j - i) ** (-alpha)) for i in range(n) for j in range(i + 1, n)
-    ]
-    # Uniform transverse field on every site.
-    terms += [("X", [i], h) for i in range(n)]
-    return _assemble(n, terms)
+    return lr_ising_from_couplings(n, lr_ising_couplings(n, J0, alpha), h)
 
 
 # --------------------------------------------------------------------------- #
